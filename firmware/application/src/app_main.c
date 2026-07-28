@@ -48,7 +48,7 @@ NRF_LOG_MODULE_REGISTER();
 
 // Defining soft timers
 APP_TIMER_DEF(m_button_check_timer); // Timer for button debounce
-APP_TIMER_DEF(m_bag_mode_sequence_timer); // Timer for Bag Mode A-B-A sequence
+APP_TIMER_DEF(m_button_sequence_timer); // Timer for A-B-A and B-A-B sequences
 
 static uint32_t m_last_btn_press = 0;
 
@@ -61,10 +61,20 @@ static bool m_is_b_btn_release = false;
 static bool m_is_a_btn_release = false;
 
 static bool m_bag_mode = false;
-static uint8_t m_bag_mode_sequence_step = 0;
-static uint32_t m_bag_mode_sequence_start = 0;
-static bool m_bag_mode_sequence_timer_running = false;
-static bool m_bag_mode_sequence_timed_out = false;
+typedef enum {
+    BUTTON_SEQUENCE_NONE,
+    BUTTON_SEQUENCE_BAG_A,
+    BUTTON_SEQUENCE_BAG_AB,
+    BUTTON_SEQUENCE_FLASHLIGHT_B,
+    BUTTON_SEQUENCE_FLASHLIGHT_BA,
+} button_sequence_step_t;
+static button_sequence_step_t m_button_sequence_step = BUTTON_SEQUENCE_NONE;
+static uint32_t m_button_sequence_start = 0;
+static bool m_button_sequence_timer_running = false;
+static bool m_button_sequence_timed_out = false;
+static bool m_flashlight_mode = false;
+static uint8_t m_flashlight_brightness_step = 4;
+static const uint8_t m_flashlight_brightness_levels[] = {20, 40, 60, 80, 99};
 
 static bool m_system_off_processing = false;
 
@@ -224,19 +234,22 @@ static void timer_button_event_handle(void *arg) {
     if (nrf_gpio_pin_read(pin) == 1) {
         if (pin == BUTTON_1) {
             // If button is disabled, we can't dispatch key event.
-            if (settings_get_button_press_config('b') != SettingsButtonDisable) {
+            if (m_flashlight_mode || settings_get_button_press_config('b') != SettingsButtonDisable) {
                 NRF_LOG_INFO("BUTTON_B_PRESS");
                 m_is_b_btn_press = true;
                 m_last_btn_press = app_timer_cnt_get();
+                if (m_button_sequence_step == BUTTON_SEQUENCE_NONE) {
+                    m_button_sequence_start = m_last_btn_press;
+                }
             }
         }
         if (pin == BUTTON_2) {
-            if (settings_get_button_press_config('a') != SettingsButtonDisable) {
+            if (m_flashlight_mode || settings_get_button_press_config('a') != SettingsButtonDisable) {
                 NRF_LOG_INFO("BUTTON_A_PRESS");
                 m_is_a_btn_press = true;
                 m_last_btn_press = app_timer_cnt_get();
-                if (m_bag_mode_sequence_step == 0) {
-                    m_bag_mode_sequence_start = m_last_btn_press;
+                if (m_button_sequence_step == BUTTON_SEQUENCE_NONE) {
+                    m_button_sequence_start = m_last_btn_press;
                 }
             }
         }
@@ -250,7 +263,7 @@ static void timer_button_event_handle(void *arg) {
 
         if (pin == BUTTON_1 && m_is_b_btn_press == true) {
             // If button is disabled, we can't dispatch key event.
-            if (settings_get_button_press_config('b') != SettingsButtonDisable) {
+            if (m_flashlight_mode || settings_get_button_press_config('b') != SettingsButtonDisable) {
                 m_is_b_btn_release = true;
                 m_is_b_btn_press = false;
                 if (!is_long_press) {
@@ -262,7 +275,7 @@ static void timer_button_event_handle(void *arg) {
             }
         }
         if (pin == BUTTON_2 && m_is_a_btn_press == true) {
-            if (settings_get_button_press_config('a') != SettingsButtonDisable) {
+            if (m_flashlight_mode || settings_get_button_press_config('a') != SettingsButtonDisable) {
                 m_is_a_btn_release = true;
                 m_is_a_btn_press = false;
                 if (!is_long_press) {
@@ -276,9 +289,9 @@ static void timer_button_event_handle(void *arg) {
     }
 }
 
-static void timer_bag_mode_sequence_event_handle(void *arg) {
-    m_bag_mode_sequence_timer_running = false;
-    m_bag_mode_sequence_timed_out = true;
+static void timer_button_sequence_event_handle(void *arg) {
+    m_button_sequence_timer_running = false;
+    m_button_sequence_timed_out = true;
 }
 
 /**@brief Function for init button and led.
@@ -290,7 +303,7 @@ static void button_init(void) {
     err_code = app_timer_create(&m_button_check_timer, APP_TIMER_MODE_SINGLE_SHOT, timer_button_event_handle);
     APP_ERROR_CHECK(err_code);
 
-    err_code = app_timer_create(&m_bag_mode_sequence_timer, APP_TIMER_MODE_SINGLE_SHOT, timer_bag_mode_sequence_event_handle);
+    err_code = app_timer_create(&m_button_sequence_timer, APP_TIMER_MODE_SINGLE_SHOT, timer_button_sequence_event_handle);
     APP_ERROR_CHECK(err_code);
 
     // Configure SENSE mode, select false for sense configuration
@@ -368,6 +381,9 @@ static void system_off_enter(void) {
     if (m_bag_mode) {
         tag_emulation_sense_end();
     } else {
+        // Flashlight Mode tears sensing down completely. Re-arm the guarded
+        // slot-eligible HF/LF paths before preparing normal RF wake.
+        tag_emulation_sense_run();
         // Disable the HF NFC event first
         NRF_NFCT->INTENCLR = NRF_NFCT_DISABLE_ALL_INT;
         // Then disable the LF LPCOMP event
@@ -941,67 +957,108 @@ static void run_button_function_by_settings(settings_button_function_t sbf) {
 /**@brief button press event process
  */
 extern bool g_usb_led_marquee_enable;
-static void bag_mode_sequence_dispatch_pending(void) {
-    if (m_bag_mode_sequence_step >= 1) {
-        run_button_function_by_settings(settings_get_button_press_config('a'));
-    }
-    if (m_bag_mode_sequence_step >= 2) {
-        run_button_function_by_settings(settings_get_button_press_config('b'));
+static void button_sequence_dispatch_pending(void) {
+    switch (m_button_sequence_step) {
+        case BUTTON_SEQUENCE_BAG_A:
+            run_button_function_by_settings(settings_get_button_press_config('a'));
+            break;
+        case BUTTON_SEQUENCE_BAG_AB:
+            run_button_function_by_settings(settings_get_button_press_config('a'));
+            run_button_function_by_settings(settings_get_button_press_config('b'));
+            break;
+        case BUTTON_SEQUENCE_FLASHLIGHT_B:
+            run_button_function_by_settings(settings_get_button_press_config('b'));
+            break;
+        case BUTTON_SEQUENCE_FLASHLIGHT_BA:
+            run_button_function_by_settings(settings_get_button_press_config('b'));
+            run_button_function_by_settings(settings_get_button_press_config('a'));
+            break;
+        default:
+            break;
     }
 }
 
-static void bag_mode_sequence_reset(bool dispatch_pending) {
-    if (m_bag_mode_sequence_timer_running) {
-        ret_code_t err_code = app_timer_stop(m_bag_mode_sequence_timer);
+static void button_sequence_reset(bool dispatch_pending) {
+    if (m_button_sequence_timer_running) {
+        ret_code_t err_code = app_timer_stop(m_button_sequence_timer);
         APP_ERROR_CHECK(err_code);
-        m_bag_mode_sequence_timer_running = false;
+        m_button_sequence_timer_running = false;
     }
     if (dispatch_pending) {
-        bag_mode_sequence_dispatch_pending();
+        button_sequence_dispatch_pending();
     }
-    m_bag_mode_sequence_step = 0;
-    m_bag_mode_sequence_timed_out = false;
+    m_button_sequence_step = BUTTON_SEQUENCE_NONE;
+    m_button_sequence_timed_out = false;
 }
 
-static void bag_mode_sequence_process_release(char button, bool is_long_press) {
+static void flashlight_mode_enter(void) {
+    m_flashlight_mode = true;
+    m_flashlight_brightness_step = 4;
+    sleep_timer_stop();
+    rgb_marquee_stop();
+    g_usb_led_marquee_enable = false;
+
+#if defined(PROJECT_CHAMELEON_ULTRA)
+    if (m_is_field_on || get_device_mode() == DEVICE_MODE_READER) {
+        pcd_14a_reader_antenna_off();
+    }
+    m_is_field_on = false;
+    lf_125khz_radio_uninit();
+    pcd_14a_reader_uninit();
+    nrf_gpio_pin_clear(READER_POWER);
+    nrf_gpio_pin_set(HF_ANT_SEL);
+#endif
+    tag_emulation_sense_end();
+    ble_suspend();
+
+    rgb_marquee_flashlight_start(
+        m_flashlight_brightness_levels[m_flashlight_brightness_step]
+    );
+}
+
+static void button_sequence_process_release(char button, bool is_long_press) {
     if (is_long_press) {
-        bag_mode_sequence_reset(true);
+        button_sequence_reset(true);
         run_button_function_by_settings(settings_get_long_button_press_config(button));
         return;
     }
 
-    if (m_bag_mode_sequence_step == 0) {
-        if (button == 'a') {
-            uint32_t elapsed = app_timer_cnt_diff_compute(
-                app_timer_cnt_get(),
-                m_bag_mode_sequence_start
-            );
-            uint32_t timeout = APP_TIMER_TICKS(2000);
+    if (m_button_sequence_step == BUTTON_SEQUENCE_NONE) {
+        uint32_t elapsed = app_timer_cnt_diff_compute(
+            app_timer_cnt_get(),
+            m_button_sequence_start
+        );
+        uint32_t timeout = APP_TIMER_TICKS(2000);
 
-            if (elapsed < timeout) {
-                ret_code_t err_code = app_timer_start(
-                    m_bag_mode_sequence_timer,
-                    timeout - elapsed,
-                    NULL
-                );
-                APP_ERROR_CHECK(err_code);
-                m_bag_mode_sequence_timer_running = true;
-                m_bag_mode_sequence_step = 1;
-                return;
-            }
+        if (elapsed < timeout) {
+            ret_code_t err_code = app_timer_start(
+                m_button_sequence_timer,
+                timeout - elapsed,
+                NULL
+            );
+            APP_ERROR_CHECK(err_code);
+            m_button_sequence_timer_running = true;
+            m_button_sequence_step = button == 'a'
+                ? BUTTON_SEQUENCE_BAG_A
+                : BUTTON_SEQUENCE_FLASHLIGHT_B;
+            return;
         }
 
         run_button_function_by_settings(settings_get_button_press_config(button));
         return;
     }
 
-    if (m_bag_mode_sequence_step == 1 && button == 'b') {
-        m_bag_mode_sequence_step = 2;
+    if (m_button_sequence_step == BUTTON_SEQUENCE_BAG_A && button == 'b') {
+        m_button_sequence_step = BUTTON_SEQUENCE_BAG_AB;
+        return;
+    }
+    if (m_button_sequence_step == BUTTON_SEQUENCE_FLASHLIGHT_B && button == 'a') {
+        m_button_sequence_step = BUTTON_SEQUENCE_FLASHLIGHT_BA;
         return;
     }
 
-    if (m_bag_mode_sequence_step == 2 && button == 'a') {
-        bag_mode_sequence_reset(false);
+    if (m_button_sequence_step == BUTTON_SEQUENCE_BAG_AB && button == 'a') {
+        button_sequence_reset(false);
         m_bag_mode = !m_bag_mode;
         if (m_bag_mode) {
             APP_ERROR_CHECK(sd_power_gpregret_set(1, BAG_MODE_ENABLED_GPREGRET2_Msk));
@@ -1014,23 +1071,29 @@ static void bag_mode_sequence_process_release(char button, bool is_long_press) {
         return;
     }
 
-    bag_mode_sequence_reset(true);
+    if (m_button_sequence_step == BUTTON_SEQUENCE_FLASHLIGHT_BA && button == 'b') {
+        button_sequence_reset(false);
+        flashlight_mode_enter();
+        return;
+    }
+
+    button_sequence_reset(true);
     run_button_function_by_settings(settings_get_button_press_config(button));
 }
 
 static void button_press_process(void) {
-    if (m_bag_mode_sequence_timed_out) {
-        bag_mode_sequence_reset(true);
+    if (m_button_sequence_timed_out) {
+        button_sequence_reset(true);
     }
 
     // Make sure that one of the AB buttons has a click event
     if (m_is_b_btn_release || m_is_a_btn_release) {
         if (m_is_a_btn_release) {
-            bag_mode_sequence_process_release('a', m_is_btn_long_press);
+            button_sequence_process_release('a', m_is_btn_long_press);
             m_is_a_btn_release = false;
         }
         if (m_is_b_btn_release) {
-            bag_mode_sequence_process_release('b', m_is_btn_long_press);
+            button_sequence_process_release('b', m_is_btn_long_press);
             m_is_b_btn_release = false;
         }
         // Disable led marquee for usb at button pressed.
@@ -1040,6 +1103,28 @@ static void button_press_process(void) {
             sleep_timer_start(SLEEP_DELAY_MS_BUTTON_CLICK);
         }
     }
+}
+
+static void flashlight_mode_process(void) {
+    if (m_is_a_btn_release || m_is_b_btn_release) {
+        if (!m_is_btn_long_press) {
+            if (m_is_a_btn_release && m_flashlight_brightness_step < 4) {
+                m_flashlight_brightness_step++;
+            } else if (m_is_b_btn_release && m_flashlight_brightness_step > 0) {
+                m_flashlight_brightness_step--;
+            }
+            rgb_marquee_flashlight_start(
+                m_flashlight_brightness_levels[m_flashlight_brightness_step]
+            );
+        }
+        m_is_a_btn_release = false;
+        m_is_b_btn_release = false;
+    }
+
+    while (NRF_LOG_PROCESS());
+    while (app_usbd_event_queue_process());
+    bsp_wdt_feed();
+    nrf_pwr_mgmt_run();
 }
 
 extern bool g_usb_port_opened;
@@ -1134,10 +1219,18 @@ int main(void) {
     // Enter main loop.
     NRF_LOG_INFO("Chameleon working");
     while (1) {
+        if (m_flashlight_mode) {
+            flashlight_mode_process();
+            continue;
+        }
+
         // process lesc event
         lesc_event_process();
         // Button event process
         button_press_process();
+        if (m_flashlight_mode) {
+            continue;
+        }
         // Bag Mode LED animation
         rgb_marquee_bag_mode_process();
 

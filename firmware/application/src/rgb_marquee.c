@@ -17,6 +17,7 @@ NRF_LOG_MODULE_REGISTER();
 
 #define PWM_MAX 1000 // PWM Maximum
 #define LIGHT_LEVEL_MAX 99 // The maximum value of brightness level
+#define PWM_POLARITY_ACTIVE_LOW 0x8000
 static nrf_drv_pwm_t pwm0_ins = NRF_DRV_PWM_INSTANCE(1);
 nrf_pwm_values_individual_t pwm_sequ_val; // PWM control 4 channels in the independent mode
 nrf_pwm_sequence_t const seq = { //Configure the structure of PWM output
@@ -62,6 +63,28 @@ void rgb_marquee_reset(void) {
 
 bool rgb_marquee_bag_mode_is_running(void) {
     return rgb_marquee_bag_mode_step != 0;
+}
+
+void rgb_marquee_flashlight_start(uint8_t light_level) {
+    uint32_t *led_pins = hw_get_led_array();
+    uint16_t duty = get_pwmduty(light_level) | PWM_POLARITY_ACTIVE_LOW;
+
+    rgb_marquee_stop();
+    set_slot_light_color(RGB_WHITE);
+    for (uint8_t i = 0; i < RGB_LIST_NUM; i++) {
+        nrf_gpio_pin_set(led_pins[i]);
+    }
+
+    pwm_sequ_val.channel_0 = duty;
+    pwm_sequ_val.channel_1 = duty;
+    pwm_sequ_val.channel_2 = duty;
+    pwm_sequ_val.channel_3 = 0;
+    pwm_config.output_pins[0] = LED_R | NRF_DRV_PWM_PIN_INVERTED;
+    pwm_config.output_pins[1] = LED_G | NRF_DRV_PWM_PIN_INVERTED;
+    pwm_config.output_pins[2] = LED_B | NRF_DRV_PWM_PIN_INVERTED;
+    pwm_config.output_pins[3] = NRF_DRV_PWM_PIN_NOT_USED;
+    nrf_drv_pwm_init(&pwm0_ins, &pwm_config, NULL);
+    nrf_drv_pwm_simple_playback(&pwm0_ins, &seq, 1, NRF_DRV_PWM_FLAG_LOOP);
 }
 
 void rgb_marquee_bag_mode_start(bool enabled) {

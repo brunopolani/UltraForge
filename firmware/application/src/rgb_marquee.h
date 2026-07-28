@@ -21,5 +21,6 @@ void rgb_marquee_symmetric_in(uint8_t color, uint8_t slot);
 void rgb_marquee_bag_mode_start(bool enabled);
 void rgb_marquee_bag_mode_process(void);
 bool rgb_marquee_bag_mode_is_running(void);
+void rgb_marquee_flashlight_start(uint8_t light_level);
 
 #endif
