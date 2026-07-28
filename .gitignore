@@ -120,6 +120,9 @@ __pycache__/
 build/
 develop-eggs/
 dist/
+
+# Local Codex session handoff; authoritative project docs are tracked separately.
+CODEX_SESSION_HANDOFF.md
 downloads/
 eggs/
 .eggs/

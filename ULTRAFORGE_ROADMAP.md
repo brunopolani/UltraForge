@@ -45,10 +45,10 @@ An unchecked item is not implemented.
 - [ ] Confirm normal single-button actions and the reserved A+B restart remain unchanged.
 - [x] Clean-build the exact corrected runtime-toggle source.
 - [ ] Test toggle enable and disable on owned Ultra hardware.
-- [ ] Verify Bag Mode blocks HF wake.
-- [ ] Verify Bag Mode blocks LF wake, including an LF field already high at shutdown.
+- [x] Verify Bag Mode blocks HF wake.
+- [x] Verify Bag Mode blocks LF wake, including the tested shutdown/wake cycle.
 - [ ] Verify either physical button and USB still wake the device.
-- [ ] Verify normal RF wake and the original LF workaround after disabling Bag Mode.
+- [x] Verify normal RF wake and restoration after disabling Bag Mode.
 - [ ] Repeat the complete ON/OFF RF-wake acceptance cycle twice without rebooting.
 - [ ] Verify retained state across button wake and ordinary software reset, plus
   OFF default after complete power loss.
@@ -66,6 +66,28 @@ An unchecked item is not implemented.
 - [ ] Confirm the animation does not starve USB, BLE, RFID, timers, or watchdog feed.
 - [ ] Decide whether production feedback should distinguish enable from disable.
 - [ ] Remove or simplify the prototype if hardware evidence does not justify its complexity.
+
+### Flashlight Mode — P0
+
+- [x] Implement non-overlapping B-A-B short presses within two seconds using the
+  shared buffered sequence recognizer.
+- [x] Illuminate all eight LEDs with PWM-controlled `RGB_WHITE`; leave P1.01 off
+  so PWM does not own the HF/LF status-indicator pin.
+- [x] Suspend tag/reader RF, BLE advertising/connection, RGB/slot/USB effects,
+  and System OFF while preserving USB event draining and watchdog service.
+- [x] Start at maximum brightness and use short A/B releases to move up/down
+  through fixed 20/40/60/80/99 brightness levels.
+- [x] Preserve the existing A+B hardware reset as the Flashlight exit path;
+  individual A/B presses remain in Flashlight Mode.
+- [x] Hardware-test B-A-B entry, stepped A/B controls, A+B exit, and illumination
+  of all eight main LEDs. The earlier full-on field/status indicator was also
+  tested but is intentionally disabled in the current RF-wake fix.
+- [x] Hardware-test initial 99-level output.
+- [x] Hardware-test restored HF/LF wake after normal boot, Bag Mode ON/OFF, and
+  Flashlight teardown/reset using the repeated acceptance sequence.
+- [x] Hardware-test RF inactivity, USB behavior, watchdog operation, and A+B
+  reset recovery.
+- [x] Verify retained Bag Mode is unchanged across Flashlight entry/reset.
 
 ### Build system and tooling — P0
 
@@ -95,9 +117,9 @@ An unchecked item is not implemented.
 - [x] Create detailed Bag Mode analysis.
 - [x] Create repository improvement plan.
 - [x] Establish project context, roadmap, coding guidelines, and architecture documents.
-- [ ] Reconcile the root README and contributing guide with UltraForge identity.
-- [ ] Separate inherited and UltraForge changelog history.
-- [ ] Add a supported build/flashing guide after the pipeline is reproducible.
+- [x] Reconcile the root README and contributing guide with UltraForge identity.
+- [x] Add UltraForge v0.1.0 changelog and upstream attribution.
+- [x] Add supported local/mobile DFU build and flashing guidance.
 - [ ] Add a hardware-test report template.
 
 ## Phase 2 — Wake policy and developer-facing controls
@@ -223,6 +245,9 @@ compatibility assessment, and hardware acceptance test before implementation.
 
 ### Releases — P2
 
+- [x] Publish the first hardware-tested UltraForge application DFU as v0.1.0.
+- [x] Add tag-driven DFU release automation with checksums.
+- [x] Add reviewed weekly/manual upstream synchronization without auto-merge.
 - [ ] Define UltraForge versioning and compatibility policy.
 - [ ] Establish production signing-key ownership and storage.
 - [ ] Protect release tags and release environments.

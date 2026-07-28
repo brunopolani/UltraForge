@@ -4,6 +4,29 @@ This project uses the changelog in accordance with [keepchangelog](http://keepac
 
 ## [unreleased][unreleased]
 
+## v0.1.0
+
+Based on upstream commit
+`f349dbeeaa315776b272ae8fb851cc4042d55f07`
+(`RfidResearchGroup/ChameleonUltra`).
+
+### Added
+
+- Retained Bag Mode controlled by A-B-A.
+- RF-wake disable and restoration.
+- Red and green Bag Mode state confirmation.
+- Flashlight Mode controlled by B-A-B.
+- Five-step Flashlight brightness.
+- Hardware-reset exit through A+B.
+- Mobile-compatible application DFU archive.
+
+### Safety and compatibility
+
+- Flashlight Mode does not energize the RFID field.
+- RF/status LED is intentionally excluded from Flashlight Mode.
+- Existing button actions are buffered and replayed when a gesture fails.
+- UltraForge currently targets tested Chameleon Ultra hardware.
+
 ## [v2.2.0][2026-07-04]
  - Added Jablotron LF protocol support: read, emulate and T55xx clone (@midlan)
  - Added IDTECK LF protocol support: tag emulation (PSK1 RF/32) and T55xx clone. No reader path yet; PSK demodulation on the envelope-only receive chain is left for a follow-up.

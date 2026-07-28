@@ -74,6 +74,10 @@ through direct function calls and a small number of shared global state flags.
 Nordic `app_timer`, NRFX drivers, the SoftDevice, and a cooperative main loop
 provide asynchronous behavior.
 
+UltraForge v0.1.0 also contains a runtime-only Flashlight Mode. It is local
+application state and intentionally has no settings, protocol, or bootloader
+integration.
+
 ```mermaid
 flowchart LR
     Main[app_main.c]
@@ -427,17 +431,34 @@ several effects:
 - slot switching;
 - startup/shutdown sweeps and fades;
 - symmetric animations;
-- the current uncommitted Bag Mode blink/sparkle state machine.
+- the UltraForge Bag Mode blink/sparkle state machine.
 
-Several inherited effects use blocking delays. The Bag Mode prototype is called
+Several inherited effects use blocking delays. The Bag Mode effect is called
 from the main loop and advances through timer-checked steps so normal event
-processing can continue. PWM and timer ownership between effects is not yet
-generalized and must be hardware-tested.
+processing can continue. Its v0.1.0 interaction with normal operation, RF wake,
+USB processing, and watchdog servicing passed the hardware acceptance cycle.
 
 After the orange/yellow sparkle-fade, the same state machine shows the resulting
 RF-wake policy for 400 ms: only LEDs 1 and 8 are red when Bag Mode is on and RF
 wake is disabled, or green when Bag Mode is off and RF wake is enabled. It then
 restores the active slot color and LED.
+
+Flashlight Mode holds all eight LED-select pins active and uses PWM1 on the three
+shared active-low R/G/B control pins at fixed 20/40/60/80/99 perceptual levels.
+Level 99 is the existing safe maximum. Sequence bit 15 supplies active-low PWM
+polarity; the NRFX inverted-pin flag supplies the safe high/off idle level but
+does not invert playback.
+
+PWM0 remains reserved for LF reader/tag modulation and is shut down before
+Flashlight starts. PWM1 is already owned by the RGB marquee engine, which
+Flashlight stops and then reconfigures before playback. All eight LED-select
+pins are activated before PWM playback begins.
+
+Ultra P1.01 is the independently driven, active-low `LED_FIELD` indicator in the
+board mapping and schematic; it is not an NFCT/LPCOMP input, antenna selector,
+or RF frontend enable. It is nevertheless left high/off during Flashlight Mode.
+HF and LF code both write this status pin, so excluding it from PWM avoids
+cross-ownership and keeps RF lifecycle cleanup unambiguous.
 
 ## Button handling
 
@@ -507,13 +528,13 @@ tested long-A configuration controls the field generator. The normal code stores
 the shared press tick in `m_last_btn_press` and classifies a long action on
 release after one second.
 
-Bag Mode processes only debounced short releases. The first A action is buffered
-and starts a one-shot deadline measured from its press. A following released B
-and then released A completes the sequence. Completion toggles immediately and
-discards all three buffered actions. Timeout, wrong input, or a long press resets
-the sequence and dispatches buffered actions in their original order. Because
-progress advances only on releases, each accepted press is complete before the
-next. There is no GPIO polling or blocking delay.
+The shared recognizer processes only debounced short releases. First A selects
+the A-B-A Bag Mode branch; first B selects the B-A-B Flashlight branch. Both use
+the same two-second one-shot deadline. Completion consumes all three actions.
+Timeout, wrong input, or long press resets the branch and dispatches buffered
+actions in their original order. Because progress advances only on releases,
+each accepted press is complete before the next. There is no GPIO polling or
+blocking delay.
 
 ## Timers
 
@@ -536,6 +557,8 @@ The application main loop is cooperative:
 ```mermaid
 flowchart TD
     Loop[Main loop]
+    Flash{Flashlight active?}
+    FlashService[Process brightness buttons; drain USB/logs; feed watchdog; System ON idle]
     LESC[Process BLE LESC]
     Buttons[Dispatch debounced button releases]
     BagLED[Advance Bag Mode animation - current worktree]
@@ -547,12 +570,38 @@ flowchart TD
     WDT[Feed watchdog]
     Sleep[System ON idle or System OFF transition]
 
-    Loop --> LESC --> Buttons --> BagLED --> FieldLED
+    Loop --> Flash
+    Flash -->|yes| FlashService --> Loop
+    Flash -->|no| LESC --> Buttons --> BagLED --> FieldLED
     FieldLED --> USBLED --> Frames --> Logs --> USBEvents --> WDT --> Sleep --> Loop
 ```
 
 Interrupts and SoftDevice callbacks set state or queue work; the loop performs
 ordinary processing. Long blocking work delays every later stage.
+
+### Flashlight runtime suspension
+
+Successful B-A-B stops the sleep timer and RGB engine, disables USB-status and
+slot effects, ends tag sensing, and safely uninitializes eligible HF/LF reader
+hardware with reader power and antenna selection returned inactive. BLE
+advertising is stopped and an active connection is requested to disconnect.
+Only USB event draining, log draining, watchdog feeding, brightness-button handling,
+and System ON idle continue.
+
+All eight main LEDs start at maximum white brightness while P1.01 remains off.
+Flashlight continues using the normal GPIOTE and 50 ms debounce path. On a short
+release, A increases and B decreases a single fixed brightness step; boundary
+presses stay at the nearest limit, long releases are consumed, and configured
+actions do not run. Individual buttons do not exit the mode.
+Simultaneous A+B remains the tested hardware-level forced reset, which restores
+normal startup and the previously retained Bag Mode bit.
+
+Complete Flashlight RF teardown exposed a wake-preparation assumption: the
+normal Bag-OFF System OFF path masked runtime interrupts but did not explicitly
+restore a previously stopped sense stack. The final Bag-OFF boundary now calls
+the state-guarded `tag_emulation_sense_run()` before retaining the original
+NFCT/LPCOMP interrupt and LF-present workaround behavior. Bag Mode ON still
+calls `tag_emulation_sense_end()` and skips that workaround.
 
 ## Startup sequence
 
@@ -646,9 +695,9 @@ The reason it works is architectural:
 - The code removes actual peripheral wake sensing rather than only masking CPU
   interrupts.
 
-### Current uncommitted runtime iteration
+### UltraForge v0.1.0 runtime implementation
 
-The worktree adds:
+UltraForge adds:
 
 - `static bool m_bag_mode`, initialized from retained state before policy use;
 - GPREGRET2 bit 1 as retained authority, restored before wake/runtime policy and
@@ -670,8 +719,8 @@ The worktree adds:
 - a main-loop call for the animation;
 - suppression of the USB LED effect while Bag Mode feedback is active.
 
-The corrected source builds and packages successfully. It has not yet been
-hardware-validated.
+The corrected source builds, packages, and passed the v0.1.0 hardware acceptance
+cycle.
 
 ### RF-sense restoration
 
@@ -746,14 +795,14 @@ There is no:
 - CLI, BLE-specific, or mobile control;
 - generalized Wake Manager.
 
-## Current proof-of-concept history
+## Implementation history
 
 | Stage | Result |
 | --- | --- |
 | Read-only analysis | Identified NFCT and LPCOMP as RF wake sources and documented recovery/test requirements. |
 | Initial persistent implementation experiment | A five-file settings/command implementation was built in an earlier session but intentionally reverted; it is not current source. |
 | Minimal committed proof of concept | Always ended RF sensing before System OFF; hardware test succeeded. |
-| Current uncommitted iteration | Adds a GPREGRET2-retained, non-overlapping A-B-A short-press toggle with a two-second deadline and LED feedback; it is not hardware-tested. |
+| UltraForge v0.1.0 | Adds the hardware-tested retained A-B-A Bag Mode, B-A-B Flashlight Mode, five brightness levels, RF restoration, and mobile-compatible application DFU. |
 
 Older session artifacts or summaries must not be used to claim that persistence
 or commands currently exist.
@@ -775,6 +824,21 @@ detected Nordic DFU transport.
 
 Production release signing is not defined. The tracked development key must not
 be treated as a production security boundary.
+
+For v0.1.0, the application-only package is copied byte-for-byte to
+`dist/UltraForge-v0.1.0-DFU.zip`, checksummed, and attached to the GitHub
+Release. `dist/` remains ignored; release binaries are not source-controlled.
+The archive contains only `application.bin`, `application.dat`, and
+`manifest.json`, whose sole manifest image is `application`.
+
+The UltraForge build workflow builds and validates this application-only path
+without requiring `mergehex`. The tag workflow publishes the renamed ZIP and
+SHA-256 through `gh release`.
+
+Official upstream changes are fetched into `upstream-sync/YYYY-MM-DD`. Local and
+GitHub workflows attempt a normal merge of `upstream/main`, preserve conflicts
+for manual resolution, and never force-push or automatically merge the review
+pull request.
 
 ## Build pipeline
 

@@ -161,6 +161,11 @@ Rules:
   reconfiguring PWM concurrently.
 - Use existing color constants; document approximations such as
   `RGB_YELLOW` for orange.
+- For full-white output, use the board's real `RGB_WHITE` selection and an
+  existing safe drive level; never infer white from a mixed UI color.
+- For active-low PWM outputs, set both the safe high/off pin-idle configuration
+  and the sequence-value polarity bit. The NRFX inverted-pin flag alone does not
+  invert PWM sequence polarity.
 - Feed the watchdog and continue processing USB, BLE, RFID, logs, and timers.
 - Hardware-test visual timing and polarity on each claimed target.
 
@@ -179,6 +184,9 @@ Rules:
 - Pair teardown with the existing balanced inverse. For Bag Mode,
   `tag_emulation_sense_run()` restores slot-eligible HF/LF sensing and relies on
   the owners' state guards to avoid double initialization.
+- If an exclusive runtime mode performs complete RF teardown, re-arm sensing
+  through that guarded inverse at the final Bag-OFF System OFF boundary; do not
+  assume an earlier startup or mode transition still owns the peripherals.
 - Preserve GPREGRET ownership: GPREGRET0 is used by DFU; GPREGRET2 bit 0 is the
   LF reset marker; Bag Mode uses GPREGRET2 bit 1. Clear only owned bits.
 - Keep the LF-present reset workaround unchanged in normal mode.
@@ -212,9 +220,15 @@ Rules:
 - When a multi-press sequence delays normal actions, replay them in order after
   timeout or wrong input and suppress them only if the sequence completes.
 - Preserve single-button behavior and the reserved simultaneous A+B restart.
+- Keep sequence prefixes symmetric and replay buffered actions in their original
+  order: A-B-A is Bag Mode and B-A-B is Flashlight Mode.
 - Treat disabled application actions separately from hardware wake capability.
 - Test press order, release order, bounce, reset-held buttons, shutdown
   cancellation, and repeated holds.
+- A runtime-exclusive mode must retain a documented physical recovery path,
+  keep watchdog/required transport servicing alive, and avoid energizing RF for
+  indicator-only feedback. Flashlight Mode reserves A+B hardware reset for
+  recovery while individual debounced releases adjust brightness.
 
 ## Settings and persistence
 
@@ -254,6 +268,11 @@ Rules:
 - Add an architecture decision record or an explicit decision section for
   persistent formats, protocol compatibility, bootloader/DFU, wake policy, and
   release/security boundaries.
+- Publish application DFU binaries as GitHub Release assets rather than tracked
+  `dist/` files. Validate their Nordic manifest and checksum after the final
+  copy.
+- Synchronize official upstream only through a dated branch and reviewed pull
+  request. Never force-push, auto-resolve conflicts, or auto-merge upstream.
 
 ## Code review
 

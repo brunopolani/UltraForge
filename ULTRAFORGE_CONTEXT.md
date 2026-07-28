@@ -50,14 +50,15 @@ endorsement by the upstream maintainers.
 | SoftDevice | S140 7.2.0 |
 | Firmware targets present | Chameleon Ultra and Chameleon Lite |
 
-The active worktree contains uncommitted Bag Mode toggle and LED changes in:
+UltraForge v0.1.0 firmware changes are concentrated in:
 
 - `firmware/application/src/app_main.c`
+- `firmware/application/src/ble_main.c`
+- `firmware/application/src/ble_main.h`
 - `firmware/application/src/rgb_marquee.c`
 - `firmware/application/src/rgb_marquee.h`
 
-Review the complete `git diff` before modifying those files. Do not reset,
-discard, or mix them into unrelated repository work.
+Review their history and nearby code before modifying them.
 
 ## Development philosophy
 
@@ -79,7 +80,7 @@ See [CODING_GUIDELINES.md](CODING_GUIDELINES.md) for the complete working rules.
 
 | Hardware | Ownership/test state | Evidence |
 | --- | --- | --- |
-| Chameleon Ultra | Owned and used for real-hardware Bag Mode testing | The committed always-enabled RF-wake proof of concept was reported successful on hardware. |
+| Chameleon Ultra | Owned and used for real-hardware v0.1.0 acceptance testing | Normal operation, Bag Mode, Flashlight Mode, RF wake policy, USB processing, and watchdog service passed |
 | Chameleon Lite | Source and build target are present, but no owned/tested Lite hardware is recorded | Do not claim Lite hardware validation. |
 | Other revisions, clones, or derivatives | Not recorded as owned or tested | Treat as unsupported until identified and tested. |
 
@@ -285,6 +286,10 @@ Examples already represented in this repository include
 - [x] nRF Util 8.2.0 with `nrf5sdk-tools` and `device` installed permanently.
 - [x] Ultra application compilation and application DFU packaging demonstrated
   with the permanent tools.
+- [x] UltraForge v0.1.0 Bag Mode and Flashlight Mode acceptance sequence passed
+  on owned Chameleon Ultra hardware.
+- [x] Mobile-compatible application DFU release pipeline and upstream-sync
+  review workflow established.
 
 ## Verified hardware tests
 
@@ -293,10 +298,14 @@ Examples already represented in this repository include
 | Always-enabled proof of concept enters System OFF with RF sensing fully ended | Pass, reported from real hardware | Commit `e72c329` |
 | RF fields do not wake the proof-of-concept firmware | Pass, reported from real hardware | Exact per-frequency test log is not retained in the repository |
 | Simultaneous A+B press | Forced restart on every attempt | Hardware-tested while awake and sleeping, including very short and approximately one-second presses; the visible swoosh is the normal startup animation |
-| Non-overlapping A-B-A short-press sequence within two seconds | Not verified | Current uncommitted Bag Mode gesture |
+| Non-overlapping A-B-A short-press sequence within two seconds | Pass | Toggles retained Bag Mode and suppresses the completed gesture |
 | RF wake after toggling Bag Mode off | Failed before restoration fix | Hardware showed that changing `m_bag_mode` alone left HF/LF sensing stopped until reboot |
-| Corrected RF wake restoration through `tag_emulation_sense_run()` | Not verified | Current uncommitted fix; requires the documented repeated-cycle acceptance test |
-| Button and USB wake in runtime Bag Mode | Not verified for current toggle | Existing wake configuration is unchanged, but must still be tested |
+| Corrected RF wake restoration through `tag_emulation_sense_run()` | Pass | RF wake restored without reboot and still correct after Flashlight reset |
+| Bag Mode retained state and RF-wake disable | Pass | Survives System OFF reset through GPREGRET2 bit 1 |
+| Bag Mode orange/yellow animation and red/green endpoint | Pass | Red means RF wake disabled; green means enabled |
+| B-A-B Flashlight entry and five brightness levels | Pass | LEDs 1–8; starts at 99; A increases and B decreases |
+| Flashlight RF inactivity and A+B reset exit | Pass | RF/status LED remains off; retained Bag Mode policy restored after reset |
+| USB processing and watchdog service in Flashlight Mode | Pass | Included in v0.1.0 hardware acceptance |
 | Chameleon Lite | Not tested | No owned/tested Lite hardware is recorded |
 
 ## Current known issues
@@ -312,25 +321,19 @@ Examples already represented in this repository include
    Mode state. The current implementation mirrors the runtime bool in retained
    GPREGRET2 bit 1 across System OFF and ordinary resets. Complete power loss
    clears the retained state and defaults Bag Mode off.
-4. The runtime toggle and yellow sparkle animation are uncommitted and not
-   hardware-tested. Temporary RTT and LED instrumentation has been removed.
-5. Hardware testing found that toggling Bag Mode off previously changed only
+4. Hardware testing found that toggling Bag Mode off previously changed only
    `m_bag_mode`; it did not restart sensing stopped by
-   `tag_emulation_sense_end()`. The corrected OFF transition calls the existing
-   slot-aware, state-guarded inverse `tag_emulation_sense_run()`. Repeated-cycle
-   hardware validation remains outstanding.
-6. The animation shares PWM and timing infrastructure with existing marquee
-   effects and needs interaction testing with USB, slot, RF, shutdown, and
-   watchdog behavior.
-7. A continuous active RF transaction can prevent the normal sleep timer from
+   `tag_emulation_sense_end()`. The v0.1.0 transition and Bag-OFF System OFF
+   boundary use the existing guarded inverse `tag_emulation_sense_run()`; the
+   repeated hardware acceptance cycle passed.
+5. A continuous active RF transaction can prevent the normal sleep timer from
    starting because `sleep_timer_start()` refuses to arm while
    `g_is_tag_emulating` is true.
-8. The full local build pipeline is incomplete without `mergehex`; the build
+6. The full local build pipeline is incomplete without `mergehex`; the build
    script shebang is also incompatible with this macOS host.
-9. Existing GitHub Actions include trust-boundary and reproducibility issues
+7. Inherited GitHub Actions include trust-boundary and reproducibility issues
    documented in `ULTRAFORGE_PROJECT_PLAN.md`.
-10. Current project-facing documentation and workflow files still largely reflect
-   upstream Chameleon Ultra.
+8. Chameleon Lite is not supported by the v0.1.0 hardware-test claim.
 
 ## Decisions already made
 
@@ -355,6 +358,23 @@ Examples already represented in this repository include
 - Bag Mode uses non-overlapping short presses A, then B, then A. Every press must
   be released before the next, and the complete sequence must finish within two
   seconds.
+- Flashlight Mode uses non-overlapping short presses B, then A, then B within two
+  seconds. It is runtime-only and does not change retained Bag Mode.
+- In Flashlight Mode, a released short A increases main-LED brightness one step
+  and a released short B decreases it one step across 20/40/60/80/99 levels.
+  Simultaneous A+B remains the device's existing hardware reset and exits the
+  mode; individual buttons do not reset or exit it.
+- Flashlight PWM1 drives only the three shared active-low RGB controls. Sequence
+  bit 15 selects active-low polarity; the driver's inverted-pin flag only
+  establishes the safe high/off idle level. PWM0 remains owned by LF RFID.
+- P1.01 is an independent active-low indicator GPIO in the repository mapping
+  and schematic, not an RF enable or detector input. Flashlight nevertheless
+  leaves it off to avoid extending PWM ownership into a pin used by HF/LF state
+  transitions.
+- Before every normal System OFF entry with Bag Mode off, the application calls
+  guarded `tag_emulation_sense_run()` and then preserves the upstream interrupt
+  and LF-present wake preparation. This repairs sensing after any earlier
+  complete teardown without double initialization.
 - The same closest-available orange (`RGB_YELLOW`) animation is intended for both
   enable and disable in the current iteration.
 - After the orange animation, LEDs 1 and 8 flash red for 400 ms when RF wake is
@@ -362,18 +382,22 @@ Examples already represented in this repository include
   restored.
 - Ordinary single-button behavior and the hardware A+B restart must remain
   unchanged.
-- No firmware commit is created automatically.
+- Release binaries are published as GitHub Release assets named
+  `UltraForge-v0.1.0-DFU.zip`; `dist/` remains untracked.
+- Upstream synchronization always uses a dated review branch and pull request.
+  Conflicts are never discarded or resolved automatically, and upstream updates
+  are never merged automatically.
 
 ## Intentionally not implemented yet
 
 - Persistent Bag Mode storage or settings migration.
 - Bag Mode protocol command IDs or command handlers.
 - CLI, BLE client, or mobile-app Bag Mode controls.
+- Persistent Flashlight Mode state, settings, commands, or client controls.
 - A generalized wake-policy module.
 - Production-ready Bag Mode UI or distinct enable/disable animation.
 - A production signing-key and release-signing policy.
 - Hardware-in-the-loop automation.
-- A completed UltraForge CI/release architecture.
 - Verified Chameleon Lite support for UltraForge changes.
 
 These items belong in [ULTRAFORGE_ROADMAP.md](ULTRAFORGE_ROADMAP.md), not in
