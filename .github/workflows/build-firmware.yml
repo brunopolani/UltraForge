@@ -33,8 +33,9 @@ jobs:
             ultraforge-fw \
             bash -lc '
               set -euo pipefail
-              make -C firmware/application -j"$(nproc)"
-              cd firmware/objects
+              cd firmware/application
+              make -j"$(nproc)"
+              cd ../objects
               nrfutil nrf5sdk-tools pkg generate \
                 --hw-version 0 \
                 --key-file ../../resource/dfu_key/chameleon.pem \
