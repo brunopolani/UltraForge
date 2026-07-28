@@ -18,5 +18,8 @@ void rgb_marquee_sweep_from_to(uint8_t color, uint8_t start, uint8_t stop);
 void rgb_marquee_usb_idle(void);
 void rgb_marquee_symmetric_out(uint8_t color, uint8_t slot);
 void rgb_marquee_symmetric_in(uint8_t color, uint8_t slot);
+void rgb_marquee_bag_mode_start(bool enabled);
+void rgb_marquee_bag_mode_process(void);
+bool rgb_marquee_bag_mode_is_running(void);
 
 #endif

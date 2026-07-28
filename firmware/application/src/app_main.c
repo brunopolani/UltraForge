@@ -48,6 +48,7 @@ NRF_LOG_MODULE_REGISTER();
 
 // Defining soft timers
 APP_TIMER_DEF(m_button_check_timer); // Timer for button debounce
+APP_TIMER_DEF(m_bag_mode_sequence_timer); // Timer for Bag Mode A-B-A sequence
 
 static uint32_t m_last_btn_press = 0;
 
@@ -59,6 +60,12 @@ static bool m_is_a_btn_press = false;
 static bool m_is_b_btn_release = false;
 static bool m_is_a_btn_release = false;
 
+static bool m_bag_mode = false;
+static uint8_t m_bag_mode_sequence_step = 0;
+static uint32_t m_bag_mode_sequence_start = 0;
+static bool m_bag_mode_sequence_timer_running = false;
+static bool m_bag_mode_sequence_timed_out = false;
+
 static bool m_system_off_processing = false;
 
 // NFC field generator state
@@ -68,8 +75,8 @@ volatile bool m_is_field_on = false;
 static uint32_t m_reset_source;
 static uint32_t m_gpregret_val;
 
-#define GPREGRET_CLEAR_VALUE_DEFAULT (0xFFFFFFFFUL)
 #define RESET_ON_LF_FIELD_EXISTS_Msk (1UL)
+#define BAG_MODE_ENABLED_GPREGRET2_Msk (1UL << 1)
 
 extern bool g_is_low_battery_shutdown;
 
@@ -112,6 +119,12 @@ static void power_management_init(void) {
     ret_code_t err_code;
     err_code = nrf_pwr_mgmt_init();
     APP_ERROR_CHECK(err_code);
+}
+
+static void bag_mode_retained_state_init(void) {
+    APP_ERROR_CHECK(sd_power_gpregret_get(1, &m_gpregret_val));
+    m_bag_mode = (m_gpregret_val & BAG_MODE_ENABLED_GPREGRET2_Msk) != 0;
+    APP_ERROR_CHECK(sd_power_gpregret_clr(1, RESET_ON_LF_FIELD_EXISTS_Msk));
 }
 
 /**@brief Function for initializing power management.
@@ -222,6 +235,9 @@ static void timer_button_event_handle(void *arg) {
                 NRF_LOG_INFO("BUTTON_A_PRESS");
                 m_is_a_btn_press = true;
                 m_last_btn_press = app_timer_cnt_get();
+                if (m_bag_mode_sequence_step == 0) {
+                    m_bag_mode_sequence_start = m_last_btn_press;
+                }
             }
         }
     }
@@ -260,6 +276,11 @@ static void timer_button_event_handle(void *arg) {
     }
 }
 
+static void timer_bag_mode_sequence_event_handle(void *arg) {
+    m_bag_mode_sequence_timer_running = false;
+    m_bag_mode_sequence_timed_out = true;
+}
+
 /**@brief Function for init button and led.
  */
 static void button_init(void) {
@@ -267,6 +288,9 @@ static void button_init(void) {
 
     // Non-exact timer for initializing button anti-shake
     err_code = app_timer_create(&m_button_check_timer, APP_TIMER_MODE_SINGLE_SHOT, timer_button_event_handle);
+    APP_ERROR_CHECK(err_code);
+
+    err_code = app_timer_create(&m_bag_mode_sequence_timer, APP_TIMER_MODE_SINGLE_SHOT, timer_bag_mode_sequence_event_handle);
     APP_ERROR_CHECK(err_code);
 
     // Configure SENSE mode, select false for sense configuration
@@ -341,8 +365,14 @@ static void system_off_enter(void) {
         }
     }
 
-    // Bag Mode proof of concept: always disable both RF wake peripherals.
-    tag_emulation_sense_end();
+    if (m_bag_mode) {
+        tag_emulation_sense_end();
+    } else {
+        // Disable the HF NFC event first
+        NRF_NFCT->INTENCLR = NRF_NFCT_DISABLE_ALL_INT;
+        // Then disable the LF LPCOMP event
+        NRF_LPCOMP->INTENCLR = LPCOMP_INTENCLR_CROSS_Msk | LPCOMP_INTENCLR_UP_Msk | LPCOMP_INTENCLR_DOWN_Msk | LPCOMP_INTENCLR_READY_Msk;
+    }
 
     // Configure RAM hibernation hold
     uint32_t ram8_retention = // RAM8 Each section has 32KB capacity
@@ -402,6 +432,18 @@ static void system_off_enter(void) {
     // Turn off all soft timers
     app_timer_stop_all();
 
+    // Check whether there are low -frequency fields, solving very strong field signals during dormancy have always caused the comparator to be at a high level input state, so that the problem of uprising the rising edge cannot be awakened.
+    if (!m_bag_mode && is_lf_field_exists()) {
+        // Close the comparator
+        nrf_drv_lpcomp_disable();
+        // Set the reason for Reset. After restarting, you need to get this reason to avoid misjudgment from the source of wake up.
+        sd_power_gpregret_clr(1, RESET_ON_LF_FIELD_EXISTS_Msk);
+        sd_power_gpregret_set(1, RESET_ON_LF_FIELD_EXISTS_Msk);
+        // Trigger the RESET awakening system, restart the emulation process
+        nrf_pwr_mgmt_shutdown(NRF_PWR_MGMT_SHUTDOWN_RESET);
+        return;
+    };
+
     // Last call, gate is closing
     NRF_LOG_FLUSH();
 
@@ -429,10 +471,6 @@ static void system_off_enter(void) {
 static void check_wakeup_src(void) {
     sd_power_reset_reason_get(&m_reset_source);
     sd_power_reset_reason_clr(m_reset_source);
-
-    sd_power_gpregret_get(1, &m_gpregret_val);
-    sd_power_gpregret_clr(1, GPREGRET_CLEAR_VALUE_DEFAULT);
-
 
     /*
      * Note: The hibernation described below is deep hibernation, stopping any non-wakeup source peripherals and stopping the CPU to achieve the lowest power consumption
@@ -903,23 +941,96 @@ static void run_button_function_by_settings(settings_button_function_t sbf) {
 /**@brief button press event process
  */
 extern bool g_usb_led_marquee_enable;
+static void bag_mode_sequence_dispatch_pending(void) {
+    if (m_bag_mode_sequence_step >= 1) {
+        run_button_function_by_settings(settings_get_button_press_config('a'));
+    }
+    if (m_bag_mode_sequence_step >= 2) {
+        run_button_function_by_settings(settings_get_button_press_config('b'));
+    }
+}
+
+static void bag_mode_sequence_reset(bool dispatch_pending) {
+    if (m_bag_mode_sequence_timer_running) {
+        ret_code_t err_code = app_timer_stop(m_bag_mode_sequence_timer);
+        APP_ERROR_CHECK(err_code);
+        m_bag_mode_sequence_timer_running = false;
+    }
+    if (dispatch_pending) {
+        bag_mode_sequence_dispatch_pending();
+    }
+    m_bag_mode_sequence_step = 0;
+    m_bag_mode_sequence_timed_out = false;
+}
+
+static void bag_mode_sequence_process_release(char button, bool is_long_press) {
+    if (is_long_press) {
+        bag_mode_sequence_reset(true);
+        run_button_function_by_settings(settings_get_long_button_press_config(button));
+        return;
+    }
+
+    if (m_bag_mode_sequence_step == 0) {
+        if (button == 'a') {
+            uint32_t elapsed = app_timer_cnt_diff_compute(
+                app_timer_cnt_get(),
+                m_bag_mode_sequence_start
+            );
+            uint32_t timeout = APP_TIMER_TICKS(2000);
+
+            if (elapsed < timeout) {
+                ret_code_t err_code = app_timer_start(
+                    m_bag_mode_sequence_timer,
+                    timeout - elapsed,
+                    NULL
+                );
+                APP_ERROR_CHECK(err_code);
+                m_bag_mode_sequence_timer_running = true;
+                m_bag_mode_sequence_step = 1;
+                return;
+            }
+        }
+
+        run_button_function_by_settings(settings_get_button_press_config(button));
+        return;
+    }
+
+    if (m_bag_mode_sequence_step == 1 && button == 'b') {
+        m_bag_mode_sequence_step = 2;
+        return;
+    }
+
+    if (m_bag_mode_sequence_step == 2 && button == 'a') {
+        bag_mode_sequence_reset(false);
+        m_bag_mode = !m_bag_mode;
+        if (m_bag_mode) {
+            APP_ERROR_CHECK(sd_power_gpregret_set(1, BAG_MODE_ENABLED_GPREGRET2_Msk));
+        } else {
+            APP_ERROR_CHECK(sd_power_gpregret_clr(1, BAG_MODE_ENABLED_GPREGRET2_Msk));
+            tag_emulation_sense_run();
+        }
+        NRF_LOG_INFO("Bag Mode %s", m_bag_mode ? "enabled" : "disabled");
+        rgb_marquee_bag_mode_start(m_bag_mode);
+        return;
+    }
+
+    bag_mode_sequence_reset(true);
+    run_button_function_by_settings(settings_get_button_press_config(button));
+}
+
 static void button_press_process(void) {
+    if (m_bag_mode_sequence_timed_out) {
+        bag_mode_sequence_reset(true);
+    }
+
     // Make sure that one of the AB buttons has a click event
     if (m_is_b_btn_release || m_is_a_btn_release) {
         if (m_is_a_btn_release) {
-            if (!m_is_btn_long_press) {
-                run_button_function_by_settings(settings_get_button_press_config('a'));
-            } else {
-                run_button_function_by_settings(settings_get_long_button_press_config('a'));
-            }
+            bag_mode_sequence_process_release('a', m_is_btn_long_press);
             m_is_a_btn_release = false;
         }
         if (m_is_b_btn_release) {
-            if (!m_is_btn_long_press) {
-                run_button_function_by_settings(settings_get_button_press_config('b'));
-            } else {
-                run_button_function_by_settings(settings_get_long_button_press_config('b'));
-            }
+            bag_mode_sequence_process_release('b', m_is_btn_long_press);
             m_is_b_btn_release = false;
         }
         // Disable led marquee for usb at button pressed.
@@ -998,6 +1109,7 @@ int main(void) {
     power_management_init();  // Power management initialization
     usb_cdc_init();           // USB cdc emulation initialization
     ble_slave_init();         // Bluetooth protocol stack initialization
+    bag_mode_retained_state_init(); // Restore Bag Mode before wake and runtime policy
 
     rng_drv_and_srand_init(); // Random number generator initialization
     bsp_timer_init();         // Initialize timeout timer
@@ -1026,6 +1138,8 @@ int main(void) {
         lesc_event_process();
         // Button event process
         button_press_process();
+        // Bag Mode LED animation
+        rgb_marquee_bag_mode_process();
 
 #if defined(PROJECT_CHAMELEON_ULTRA)
         // Field generator rainbow animation
@@ -1033,7 +1147,7 @@ int main(void) {
 #endif
 
         // Led blink at usb status (only if field generator is off)
-        if (!m_is_field_on) {
+        if (!m_is_field_on && !rgb_marquee_bag_mode_is_running()) {
             blink_usb_led_status();
         }
 

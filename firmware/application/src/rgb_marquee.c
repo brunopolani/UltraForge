@@ -4,6 +4,8 @@
 #include "bsp_delay.h"
 #include "rgb_marquee.h"
 #include "bsp_time.h"
+#include "rfid_main.h"
+#include "tag_emulation.h"
 
 
 #define NRF_LOG_MODULE_NAME rgb
@@ -35,8 +37,11 @@ static autotimer *timer;
 static uint8_t rgb_marquee_usb_idle_step = 0;
 static uint8_t rgb_marquee_usb_idle_color = RGB_RED;
 static uint8_t rgb_marquee_usb_open_step = 0;
+static uint8_t rgb_marquee_bag_mode_step = 0;
+static bool rgb_marquee_bag_mode_enabled = false;
 extern bool g_usb_led_marquee_enable;
 
+uint16_t get_pwmduty(uint8_t light_level);
 
 void rgb_marquee_init(void) {
     timer = bsp_obtain_timer(0);
@@ -53,6 +58,98 @@ void rgb_marquee_stop(void) {
 void rgb_marquee_reset(void) {
     rgb_marquee_usb_idle_step = 0;
     rgb_marquee_usb_open_step = 0;
+}
+
+bool rgb_marquee_bag_mode_is_running(void) {
+    return rgb_marquee_bag_mode_step != 0;
+}
+
+void rgb_marquee_bag_mode_start(bool enabled) {
+    uint32_t *led_pins = hw_get_led_array();
+
+    rgb_marquee_bag_mode_enabled = enabled;
+    rgb_marquee_stop();
+    set_slot_light_color(RGB_YELLOW);
+    for (uint8_t i = 0; i < RGB_LIST_NUM; i++) {
+        nrf_gpio_pin_set(led_pins[i]);
+    }
+    bsp_set_timer(timer, 0);
+    rgb_marquee_bag_mode_step = 1;
+}
+
+void rgb_marquee_bag_mode_process(void) {
+    static const uint8_t sparkle_leds[4][4] = {
+        {0, 5, 2, 7},
+        {3, 6, 1, 4},
+        {7, 2, 5, 0},
+        {4, 1, 6, 3},
+    };
+    uint32_t *led_pins = hw_get_led_array();
+
+    if (rgb_marquee_bag_mode_step == 0) {
+        return;
+    }
+    if (rgb_marquee_bag_mode_step == 1 && !NO_TIMEOUT_1MS(timer, 200)) {
+        for (uint8_t i = 0; i < RGB_LIST_NUM; i++) {
+            nrf_gpio_pin_clear(led_pins[i]);
+        }
+        bsp_set_timer(timer, 0);
+        rgb_marquee_bag_mode_step = 2;
+    } else if (rgb_marquee_bag_mode_step == 2 && !NO_TIMEOUT_1MS(timer, 100)) {
+        for (uint8_t i = 0; i < RGB_LIST_NUM; i++) {
+            nrf_gpio_pin_set(led_pins[i]);
+        }
+        bsp_set_timer(timer, 0);
+        rgb_marquee_bag_mode_step = 3;
+    } else if (rgb_marquee_bag_mode_step == 3 && !NO_TIMEOUT_1MS(timer, 200)) {
+        rgb_marquee_bag_mode_step = 4;
+        bsp_set_timer(timer, 141);
+    }
+
+    if (rgb_marquee_bag_mode_step >= 4 && rgb_marquee_bag_mode_step <= 8 &&
+            !NO_TIMEOUT_1MS(timer, 140)) {
+        uint8_t fade_step = rgb_marquee_bag_mode_step - 4;
+        uint8_t light_level = 80 - fade_step * 18;
+
+        for (uint8_t i = 0; i < RGB_LIST_NUM; i++) {
+            nrf_gpio_pin_clear(led_pins[i]);
+        }
+        pwm_sequ_val.channel_0 = get_pwmduty(light_level);
+        pwm_sequ_val.channel_1 = get_pwmduty(light_level > 15 ? light_level - 10 : light_level);
+        pwm_sequ_val.channel_2 = get_pwmduty(light_level > 25 ? light_level - 20 : light_level);
+        pwm_sequ_val.channel_3 = get_pwmduty(light_level > 35 ? light_level - 30 : light_level);
+        for (uint8_t i = 0; i < 4; i++) {
+            pwm_config.output_pins[i] = fade_step < 4 && i < 4 - fade_step
+                ? led_pins[sparkle_leds[fade_step % 4][i]]
+                : NRF_DRV_PWM_PIN_NOT_USED;
+        }
+        if (fade_step != 0) {
+            nrfx_pwm_uninit(&pwm0_ins);
+        }
+        nrf_drv_pwm_init(&pwm0_ins, &pwm_config, NULL);
+        nrf_drv_pwm_simple_playback(&pwm0_ins, &seq, 1, NRF_DRV_PWM_FLAG_LOOP);
+        bsp_set_timer(timer, 0);
+        rgb_marquee_bag_mode_step++;
+    } else if (rgb_marquee_bag_mode_step == 9 && !NO_TIMEOUT_1MS(timer, 140)) {
+        rgb_marquee_stop();
+        set_slot_light_color(rgb_marquee_bag_mode_enabled ? RGB_RED : RGB_GREEN);
+        for (uint8_t i = 0; i < RGB_LIST_NUM; i++) {
+            if (i == 0 || i == RGB_LIST_NUM - 1) {
+                nrf_gpio_pin_set(led_pins[i]);
+            } else {
+                nrf_gpio_pin_clear(led_pins[i]);
+            }
+        }
+        bsp_set_timer(timer, 0);
+        rgb_marquee_bag_mode_step = 10;
+    } else if (rgb_marquee_bag_mode_step == 10 && !NO_TIMEOUT_1MS(timer, 400)) {
+        for (uint8_t i = 0; i < RGB_LIST_NUM; i++) {
+            nrf_gpio_pin_clear(led_pins[i]);
+        }
+        set_slot_light_color(get_color_by_slot(tag_emulation_get_slot()));
+        light_up_by_slot();
+        rgb_marquee_bag_mode_step = 0;
+    }
 }
 
 // Brightness to PWM value
