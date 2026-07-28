@@ -1,0 +1,57 @@
+name: UltraForge firmware
+
+on:
+  pull_request:
+  push:
+    branches:
+      - bag-mode
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  application-dfu:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Check patch whitespace
+        run: git diff --check HEAD^ HEAD
+
+      - name: Build firmware tool image
+        run: docker build --tag ultraforge-fw firmware
+
+      - name: Build application DFU
+        run: |
+          docker run --rm \
+            --volume "$PWD:/workdir" \
+            ultraforge-fw \
+            bash -lc '
+              make -C firmware/application -j"$(nproc)"
+              cd firmware/objects
+              nrfutil nrf5sdk-tools pkg generate \
+                --hw-version 0 \
+                --key-file ../../resource/dfu_key/chameleon.pem \
+                --application application.hex \
+                --application-version 1 \
+                --sd-req 0x0100 \
+                ultra-dfu-app.zip
+            '
+
+      - name: Validate Nordic DFU archive
+        run: |
+          unzip -t firmware/objects/ultra-dfu-app.zip
+          test "$(unzip -Z1 firmware/objects/ultra-dfu-app.zip | sort | tr '\n' ' ')" = \
+            "application.bin application.dat manifest.json "
+          unzip -p firmware/objects/ultra-dfu-app.zip manifest.json |
+            python3 -c 'import json,sys; m=json.load(sys.stdin)["manifest"]; assert set(m)=={"application"}'
+
+      - name: Upload application DFU
+        uses: actions/upload-artifact@v4
+        with:
+          name: ultra-dfu-app
+          path: firmware/objects/ultra-dfu-app.zip
+          if-no-files-found: error

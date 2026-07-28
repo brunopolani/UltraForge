@@ -2,6 +2,8 @@ name: Push handler
 
 on:
   push:
+    branches:
+      - main
 
 jobs:
   firmware_pipeline:
