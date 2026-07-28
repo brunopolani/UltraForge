@@ -14,6 +14,8 @@ jobs:
     steps:
       - name: Check out tagged source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Build firmware tool image
         run: docker build --tag ultraforge-fw firmware
@@ -24,6 +26,7 @@ jobs:
             --volume "$PWD:/workdir" \
             ultraforge-fw \
             bash -lc '
+              set -euo pipefail
               make -C firmware/application -j"$(nproc)"
               cd firmware/objects
               nrfutil nrf5sdk-tools pkg generate \

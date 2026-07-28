@@ -18,7 +18,7 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
       - name: Check patch whitespace
         run: git diff --check HEAD^ HEAD
@@ -32,6 +32,7 @@ jobs:
             --volume "$PWD:/workdir" \
             ultraforge-fw \
             bash -lc '
+              set -euo pipefail
               make -C firmware/application -j"$(nproc)"
               cd firmware/objects
               nrfutil nrf5sdk-tools pkg generate \
