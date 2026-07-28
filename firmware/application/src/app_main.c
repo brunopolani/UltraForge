@@ -341,10 +341,8 @@ static void system_off_enter(void) {
         }
     }
 
-    // Disable the HF NFC event first
-    NRF_NFCT->INTENCLR = NRF_NFCT_DISABLE_ALL_INT;
-    // Then disable the LF LPCOMP event
-    NRF_LPCOMP->INTENCLR = LPCOMP_INTENCLR_CROSS_Msk | LPCOMP_INTENCLR_UP_Msk | LPCOMP_INTENCLR_DOWN_Msk | LPCOMP_INTENCLR_READY_Msk;
+    // Bag Mode proof of concept: always disable both RF wake peripherals.
+    tag_emulation_sense_end();
 
     // Configure RAM hibernation hold
     uint32_t ram8_retention = // RAM8 Each section has 32KB capacity
@@ -403,18 +401,6 @@ static void system_off_enter(void) {
     NRF_LOG_INFO("Sleep finally, Bye ^.^");
     // Turn off all soft timers
     app_timer_stop_all();
-
-    // Check whether there are low -frequency fields, solving very strong field signals during dormancy have always caused the comparator to be at a high level input state, so that the problem of uprising the rising edge cannot be awakened.
-    if (is_lf_field_exists()) {
-        // Close the comparator
-        nrf_drv_lpcomp_disable();
-        // Set the reason for Reset. After restarting, you need to get this reason to avoid misjudgment from the source of wake up.
-        sd_power_gpregret_clr(1, GPREGRET_CLEAR_VALUE_DEFAULT);
-        sd_power_gpregret_set(1, RESET_ON_LF_FIELD_EXISTS_Msk);
-        // Trigger the RESET awakening system, restart the emulation process
-        nrf_pwr_mgmt_shutdown(NRF_PWR_MGMT_SHUTDOWN_RESET);
-        return;
-    };
 
     // Last call, gate is closing
     NRF_LOG_FLUSH();
