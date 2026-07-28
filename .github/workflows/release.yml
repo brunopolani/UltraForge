@@ -53,9 +53,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "${TAG}" \
-            "dist/UltraForge-${TAG}-DFU.zip" \
-            "dist/UltraForge-${TAG}-DFU.zip.sha256" \
-            --verify-tag \
-            --title "UltraForge ${TAG} — Bag Mode & Flashlight Mode" \
-            --generate-notes
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              "dist/UltraForge-${TAG}-DFU.zip" \
+              "dist/UltraForge-${TAG}-DFU.zip.sha256" \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              "dist/UltraForge-${TAG}-DFU.zip" \
+              "dist/UltraForge-${TAG}-DFU.zip.sha256" \
+              --verify-tag \
+              --title "UltraForge ${TAG} — Bag Mode & Flashlight Mode" \
+              --generate-notes
+          fi
